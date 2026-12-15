@@ -1,73 +1,65 @@
-import { Router } from 'express';
-import bcrypt from 'bcryptjs';
-import jwt from 'jsonwebtoken';
-import prisma from '../lib/prisma';
+import bcrypt from "bcryptjs";
+import { Router } from "express";
+import { z } from "zod";
+import { prisma } from "../db";
+import { asyncHandler } from "../lib/asyncHandler";
+import { HttpError } from "../lib/errors";
+import { requireAuth, signToken } from "../middleware/auth";
 
-const router = Router();
+export const authRouter = Router();
 
-router.post('/signup', async (req, res) => {
-  try {
-    const { email, password, name } = req.body;
-
-    if (!email || !password) {
-      return res.status(400).json({ error: 'Email and password are required' });
-    }
-
-    const existingUser = await prisma.user.findUnique({ where: { email } });
-    if (existingUser) {
-      return res.status(409).json({ error: 'An account with this email already exists' });
-    }
-
-    const hashedPassword = await bcrypt.hash(password, 10);
-
-    const user = await prisma.user.create({
-      data: { email, password: hashedPassword, name },
-    });
-
-    const token = jwt.sign({ userId: user.id }, process.env.JWT_SECRET!, {
-      expiresIn: '7d',
-    });
-
-    res.status(201).json({
-      token,
-      user: { id: user.id, email: user.email, name: user.name },
-    });
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: 'Something went wrong' });
-  }
+const registerSchema = z.object({
+  email: z.string().trim().email().max(254).transform((s) => s.toLowerCase()),
+  username: z.string().trim().regex(/^[a-zA-Z0-9_]{3,20}$/, "must be 3–20 letters, numbers or underscores"),
+  password: z.string().min(8, "must be at least 8 characters").max(72),
 });
 
-router.post('/login', async (req, res) => {
-  try {
-    const { email, password } = req.body;
-
-    if (!email || !password) {
-      return res.status(400).json({ error: 'Email and password are required' });
-    }
-
-    const user = await prisma.user.findUnique({ where: { email } });
-    if (!user) {
-      return res.status(401).json({ error: 'Invalid email or password' });
-    }
-
-    const isPasswordValid = await bcrypt.compare(password, user.password);
-    if (!isPasswordValid) {
-      return res.status(401).json({ error: 'Invalid email or password' });
-    }
-
-    const token = jwt.sign({ userId: user.id }, process.env.JWT_SECRET!, {
-      expiresIn: '7d',
-    });
-
-    res.json({
-      token,
-      user: { id: user.id, email: user.email, name: user.name },
-    });
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: 'Something went wrong' });
-  }
+const loginSchema = z.object({
+  identifier: z.string().trim().min(1).max(254),
+  password: z.string().min(1).max(72),
 });
 
-export default router;
+const publicUser = (u: { id: string; email: string; username: string }) => ({
+  id: u.id,
+  email: u.email,
+  username: u.username,
+});
+
+authRouter.post(
+  "/register",
+  asyncHandler(async (req, res) => {
+    const body = registerSchema.parse(req.body);
+    const taken = await prisma.user.findFirst({
+      where: { OR: [{ email: body.email }, { username: { equals: body.username, mode: "insensitive" } }] },
+    });
+    if (taken) throw new HttpError(409, "That email or username is already in use");
+    const passwordHash = await bcrypt.hash(body.password, 12);
+    const user = await prisma.user.create({ data: { email: body.email, username: body.username, passwordHash } });
+    res.status(201).json({ token: signToken(user.id), user: publicUser(user) });
+  }),
+);
+
+authRouter.post(
+  "/login",
+  asyncHandler(async (req, res) => {
+    const body = loginSchema.parse(req.body);
+    const user = await prisma.user.findFirst({
+      where: {
+        OR: [{ email: body.identifier.toLowerCase() }, { username: { equals: body.identifier, mode: "insensitive" } }],
+      },
+    });
+    const ok = user ? await bcrypt.compare(body.password, user.passwordHash) : false;
+    if (!user || !ok) throw new HttpError(401, "Wrong email/username or password");
+    res.json({ token: signToken(user.id), user: publicUser(user) });
+  }),
+);
+
+authRouter.get(
+  "/me",
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const user = await prisma.user.findUnique({ where: { id: req.userId! } });
+    if (!user) throw new HttpError(401, "Account no longer exists");
+    res.json({ user: publicUser(user) });
+  }),
+);

@@ -1,100 +1,84 @@
 # CP Rivalry Dashboard
 
-A full-stack web app that lets competitive programmers link their Codeforces handle and track their rating history in one place, laying the groundwork for head-to-head rivalry comparisons and multi-platform analytics (LeetCode, CodeChef) planned in future iterations.
+Analytics and rivalry platform for competitive programmers. Link Codeforces, LeetCode and CodeChef, challenge a rival, and get practice problems aimed at your weakest topics.
+
+**Stack:** React + Vite + TypeScript + Tailwind + Recharts (client) · Node + Express + Prisma (server) · PostgreSQL (Neon)
 
 ## Features
 
-- **Secure authentication** — signup/login with bcrypt password hashing and JWT-based sessions
-- **Live Codeforces integration** — fetches real rating, rank, and profile data directly from the Codeforces public API
-- **Historical snapshots** — every fetch is stored as its own timestamped record, not just overwritten, so rating history can be graphed over time
-- **Protected routes** — both backend (JWT middleware) and frontend (route guards) restrict dashboard access to authenticated users only
+- **Auth**: bcrypt-hashed passwords, JWT sessions, enforced by backend middleware and frontend route guards.
+- **Three platforms**: Codeforces (official API), LeetCode (public GraphQL), CodeChef (public profile page, best effort).
+- **Dashboard**: rating history for all platforms on one chart, activity heatmap, streaks, solved-by-difficulty, topic mastery, verdict breakdown, recent contests.
+- **Append-only history**: every sync writes a new timestamped `RatingSnapshot`. Nothing is overwritten.
+- **Rivalry mode**: add any Codeforces handle as a rival. Compares 8 categories, overlays rating history, shows contests you both entered and who ranked higher, topic-by-topic comparison, and problems your rival solved that you haven't.
+- **Weak-topic recommender**: scores every core tag from your submission history and recommends unsolved problems around your level, with a difficulty slider.
+- **Safety**: helmet, CORS allow-list, request validation (zod), rate limiting, per-profile sync de-duplication, Codeforces 1-request-per-2s throttle.
 
-**Planned:** LeetCode and CodeChef integration, head-to-head rivalry mode with live comparisons, and a weak-topic recommender based on solved-problem tag history.
+## Setup
 
-## Tech Stack
-
-| Layer | Technology |
-|---|---|
-| Frontend | React, TypeScript, Vite, Tailwind CSS, React Router |
-| Backend | Node.js, Express, TypeScript |
-| Database | PostgreSQL (hosted on Neon) |
-| ORM | Prisma |
-| Auth | JWT, bcrypt |
-
-## Architecture
-
-```
-React (client) ──HTTP──> Express API (server) ──Prisma──> PostgreSQL (Neon)
-                                │
-                                └──axios──> Codeforces public API
-```
-
-## Getting Started
-
-### Prerequisites
-- Node.js 18+
-- A free [Neon](https://neon.tech) PostgreSQL database
-
-### 1. Clone and install
+Requirements: Node 18+ and a PostgreSQL database (a free [Neon](https://neon.tech) project works).
 
 ```bash
-git clone https://github.com/<your-username>/cp-rivalry-dashboard.git
-cd cp-rivalry-dashboard
+npm install                 # root: installs concurrently
+npm run install:all         # installs server + client (also runs prisma generate)
 
-cd server && npm install
-cd ../client && npm install
+cp server/.env.example server/.env   # then fill in DATABASE_URL, DIRECT_URL, JWT_SECRET
+npm run db:push             # creates the tables
+
+npm run dev                 # API on :4000, web on :5173
 ```
 
-### 2. Configure environment variables
+Open http://localhost:5173, register, then go to **Accounts** and link your handles.
 
-Copy the example env files and fill in your real values:
+Run the unit tests with `npm test`.
 
-```bash
-cd server
-cp .env.example .env
-```
-Fill in `DATABASE_URL` (from your Neon dashboard) and `JWT_SECRET` (generate one with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`).
+## How the weak-topic score works
 
-```bash
-cd ../client
-cp .env.example .env
-```
-The default `VITE_API_URL` works for local development.
+For every core tag (at least 200 problems in the Codeforces problemset):
 
-### 3. Set up the database
+| Signal | Weight | Meaning |
+| --- | --- | --- |
+| Level gap | 0.40 | Average of your 3 hardest solves in the tag vs your current rating + 100 |
+| Failure rate | 0.35 | Share of attempted problems in the tag you never solved (shrunk towards 50% when attempts are few) |
+| Coverage gap | 0.25 | Your solved count vs the median across core tags |
 
-```bash
-cd ../server
-npx prisma generate
-npx prisma migrate dev --name init
-```
+The top tags are then filled with unsolved problems rated between (rating rounded to 100) minus 100 and plus 200, shifted by the difficulty slider. Problems you attempted but never got accepted come first, then the ones most people have solved.
 
-### 4. Run it
+## API
 
-In one terminal:
-```bash
-cd server
-npm run dev
-```
+All routes except `/health` and `/api/auth/*` need `Authorization: Bearer <token>`.
 
-In a second terminal:
-```bash
-cd client
-npm run dev
-```
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/health` | Process + database check |
+| POST | `/api/auth/register`, `/api/auth/login` | Create account / sign in |
+| GET | `/api/auth/me` | Current user |
+| GET | `/api/accounts` | Linked accounts |
+| PUT / DELETE | `/api/accounts/:platform` | Link (`codeforces`, `leetcode`, `codechef`) or unlink |
+| POST | `/api/accounts/sync` | Refresh every linked account |
+| GET | `/api/dashboard` | Everything the dashboard renders |
+| GET / POST | `/api/rivals` | List / add a rival (Codeforces handle) |
+| DELETE | `/api/rivals/:profileId` | Stop tracking |
+| POST | `/api/rivals/:profileId/sync` | Refresh the rival and you |
+| GET | `/api/rivals/:profileId/compare` | Head-to-head data |
+| GET | `/api/practice/recommendations?offset=0` | Weak topics + problem picks |
 
-Visit `http://localhost:5173`.
+## Deploying
 
-## API Endpoints
+**API (Render, Railway, Fly):**
+- Build: `npm install && npm run build`  ·  Start: `npm run db:push && npm start` (or use `prisma migrate` if you prefer migrations)
+- Env: `DATABASE_URL`, `DIRECT_URL`, `JWT_SECRET`, `CLIENT_ORIGIN` (your site URL), `NODE_ENV=production`
+- Health check path: `/health`
 
-| Method | Endpoint | Auth required | Description |
-|---|---|---|---|
-| GET | `/api/health` | No | Health check |
-| POST | `/api/auth/signup` | No | Create a new account |
-| POST | `/api/auth/login` | No | Log in and receive a JWT |
-| POST | `/api/stats/codeforces` | Yes | Fetch and save the user's Codeforces stats |
-| GET | `/api/stats/me` | Yes | Get the user's latest saved Codeforces snapshot |
+**Client (Vercel, Netlify):**
+- Root directory `client`, build `npm run build`, output `dist`
+- Env: `VITE_API_URL=https://your-api-host`
+- Add a rewrite of all paths to `/index.html` (single-page app routing)
 
-## License
+## Known limits
 
-MIT
+- The first sync of a large Codeforces account downloads the full submission history and can take up to a minute. Later syncs fetch only the newest 1000 submissions.
+- LeetCode's GraphQL endpoint is unofficial and can change or rate-limit.
+- CodeChef has no public API. If their page layout changes, linking fails with a clear error and the other platforms keep working.
+- LeetCode problem-level history isn't exposed publicly, so the weak-topic recommender and rivalry mode use Codeforces data only.
+- Dates and streaks are computed in UTC.

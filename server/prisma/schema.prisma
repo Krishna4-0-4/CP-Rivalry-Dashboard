@@ -1,38 +1,118 @@
 generator client {
-  provider     = "prisma-client"
-  output       = "../src/generated/prisma"
-  moduleFormat = "cjs"
+  provider = "prisma-client-js"
 }
 
 datasource db {
-  provider = "postgresql"
-}
-
-model User {
-  id             String         @id @default(cuid())
-  email          String         @unique
-  password       String
-  name           String?
-  cfHandle       String?
-  leetcodeHandle String?
-  codechefHandle String?
-  createdAt      DateTime       @default(now())
-  snapshots      StatSnapshot[]
-}
-
-model StatSnapshot {
-  id             String   @id @default(cuid())
-  userId         String
-  user           User     @relation(fields: [userId], references: [id])
-  platform       Platform
-  rating         Int?
-  problemsSolved Int?
-  rawData        Json?
-  fetchedAt      DateTime @default(now())
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
 }
 
 enum Platform {
   CODEFORCES
   LEETCODE
   CODECHEF
+}
+
+enum LinkRole {
+  SELF
+  RIVAL
+}
+
+model User {
+  id           String     @id @default(cuid())
+  email        String     @unique
+  username     String     @unique
+  passwordHash String
+  createdAt    DateTime   @default(now())
+  trackings    Tracking[]
+}
+
+/// One row per external account (platform + handle). Shared between users, so a
+/// rival's data is fetched once no matter how many people are tracking them.
+model Profile {
+  id           String    @id @default(cuid())
+  platform     Platform
+  handle       String
+  avatar       String?
+  rating       Int?
+  maxRating    Int?
+  rankTitle    String?
+  solvedCount  Int?
+  meta         Json?
+  lastSyncedAt DateTime?
+  createdAt    DateTime  @default(now())
+
+  snapshots   RatingSnapshot[]
+  contests    ContestResult[]
+  submissions Submission[]
+  trackings   Tracking[]
+
+  @@unique([platform, handle])
+}
+
+/// Links a user to a profile, either as their own account or as a rival.
+model Tracking {
+  id        String   @id @default(cuid())
+  userId    String
+  profileId String
+  role      LinkRole
+  createdAt DateTime @default(now())
+
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  profile Profile @relation(fields: [profileId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, profileId])
+  @@index([userId, role])
+}
+
+/// Append-only: every sync writes a new timestamped row, nothing is overwritten.
+model RatingSnapshot {
+  id          String   @id @default(cuid())
+  profileId   String
+  rating      Int
+  maxRating   Int?
+  rankTitle   String?
+  solvedCount Int?
+  fetchedAt   DateTime @default(now())
+
+  profile Profile @relation(fields: [profileId], references: [id], onDelete: Cascade)
+
+  @@index([profileId, fetchedAt])
+}
+
+model ContestResult {
+  id           String   @id @default(cuid())
+  profileId    String
+  contestId    String
+  contestName  String
+  rank         Int
+  oldRating    Int
+  newRating    Int
+  ratingChange Int
+  occurredAt   DateTime
+
+  profile Profile @relation(fields: [profileId], references: [id], onDelete: Cascade)
+
+  @@unique([profileId, contestId])
+  @@index([profileId, occurredAt])
+}
+
+model Submission {
+  id            String   @id @default(cuid())
+  profileId     String
+  externalId    String
+  problemKey    String
+  problemName   String
+  problemRating Int?
+  tags          String[]
+  verdict       String
+  language      String?
+  submittedAt   DateTime
+
+  profile Profile @relation(fields: [profileId], references: [id], onDelete: Cascade)
+
+  @@unique([profileId, externalId])
+  @@index([profileId, problemKey])
+  @@index([profileId, submittedAt])
 }

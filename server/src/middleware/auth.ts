@@ -1,24 +1,33 @@
-import { Request, Response, NextFunction } from 'express';
-import jwt from 'jsonwebtoken';
+import type { NextFunction, Request, Response } from "express";
+import jwt from "jsonwebtoken";
+import { config } from "../config";
+import { HttpError } from "../lib/errors";
 
-export interface AuthRequest extends Request {
-  userId?: string;
+declare global {
+  // eslint-disable-next-line @typescript-eslint/no-namespace
+  namespace Express {
+    interface Request {
+      userId?: string;
+    }
+  }
 }
 
-export function requireAuth(req: AuthRequest, res: Response, next: NextFunction) {
-  const authHeader = req.headers.authorization;
+export function signToken(userId: string): string {
+  return jwt.sign({ sub: userId }, config.JWT_SECRET, {
+    expiresIn: config.JWT_EXPIRES_IN as jwt.SignOptions["expiresIn"],
+  });
+}
 
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return res.status(401).json({ error: 'No token provided' });
-  }
-
-  const token = authHeader.split(' ')[1];
-
+/** Backend access-control layer: rejects any request without a valid JWT. */
+export function requireAuth(req: Request, _res: Response, next: NextFunction) {
+  const header = req.headers.authorization;
+  if (!header?.startsWith("Bearer ")) return next(new HttpError(401, "Authentication required"));
   try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET!) as { userId: string };
-    req.userId = decoded.userId;
+    const payload = jwt.verify(header.slice(7), config.JWT_SECRET) as jwt.JwtPayload;
+    if (!payload.sub) throw new Error("missing subject");
+    req.userId = payload.sub;
     next();
-  } catch (err) {
-    return res.status(401).json({ error: 'Invalid or expired token' });
+  } catch {
+    next(new HttpError(401, "Your session has expired. Please sign in again."));
   }
 }
